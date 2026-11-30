@@ -16,13 +16,18 @@ namespace PlasmaDownloader.Torrents
     public class TorrentDownloader
     {
         readonly string incomingFolder;
+        readonly string mapFolder;
         PlasmaDownloader plasmaDownloader;
         readonly IContentServiceClient plasmaService = GlobalConst.GetContentService();
 
         public TorrentDownloader(PlasmaDownloader plasmaDownloader)
         {
             this.plasmaDownloader = plasmaDownloader;
-            Utils.CheckPath(Utils.MakePath(this.plasmaDownloader.SpringPaths.WritableDirectory, "maps"));
+            var writable = this.plasmaDownloader.SpringPaths.WritableDirectory;
+            mapFolder = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ZEROK_DATA_DIR"))
+                ? Utils.MakePath(writable, "maps")
+                : Utils.MakePath(writable, "cache", "downloaded-maps", "maps");
+            Utils.CheckPath(mapFolder);
             Utils.CheckPath(Utils.MakePath(this.plasmaDownloader.SpringPaths.WritableDirectory, "games"));
             incomingFolder = Utils.MakePath(this.plasmaDownloader.SpringPaths.Cache, "Incoming");
             Utils.CheckPath(incomingFolder);
@@ -90,9 +95,7 @@ namespace PlasmaDownloader.Torrents
 
                     if (!plasmaDownloader.ForceMapRedownload)
                     {
-                        var defPath = Utils.MakePath(plasmaDownloader.SpringPaths.WritableDirectory,
-                            down.TypeOfResource == DownloadType.MAP ? "maps" : "games",
-                            down.FileName);
+                        var defPath = GetMapOrGamePath(down.TypeOfResource, down.FileName);
 
                         if (File.Exists(defPath))
                         {
@@ -143,10 +146,15 @@ namespace PlasmaDownloader.Torrents
 
         string GetDestPath(DownloadType type, string fileName)
         {
-            return
-                Utils.GetAlternativeFileName(Utils.MakePath(plasmaDownloader.SpringPaths.WritableDirectory , type== DownloadType.MAP?"maps":"games",fileName));
+            return Utils.GetAlternativeFileName(GetMapOrGamePath(type, fileName));
         }
 
+        string GetMapOrGamePath(DownloadType type, string fileName)
+        {
+            return type == DownloadType.MAP
+                ? Utils.MakePath(mapFolder, fileName)
+                : Utils.MakePath(plasmaDownloader.SpringPaths.WritableDirectory, "games", fileName);
+        }
       
     }
 }

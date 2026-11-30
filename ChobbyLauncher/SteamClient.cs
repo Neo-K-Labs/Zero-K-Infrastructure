@@ -45,7 +45,8 @@ namespace ChobbyLauncher
         private int tickCounter;
         private Timer timer;
 
-        public string AuthToken { get; private set; }
+        private volatile string authToken;
+        public string AuthToken { get { return authToken; } }
 
         public List<ulong> Friends { get; private set; }
         public bool IsOnline { get; private set; }
@@ -328,7 +329,7 @@ namespace ChobbyLauncher
 
             
             var ev = new EventWaitHandle(false, EventResetMode.ManualReset);
-            AuthToken = GetClientAuthTokenHex();
+            authToken = GetClientAuthTokenHex();
             CreateLobbyAsync((lobbyID) =>
             {
                 if (lobbyID != null) LobbyID = lobbyID;
@@ -434,6 +435,13 @@ namespace ChobbyLauncher
                 if (IsOnline)
                     if (SteamAPI.IsSteamRunning())
                     {
+#if ZK_MACOS
+                        if (tickCounter % 50 == 0 && string.IsNullOrEmpty(authToken))
+                        {
+                            authToken = GetClientAuthTokenHex();
+                            if (!string.IsNullOrEmpty(authToken)) SteamOnline();
+                        }
+#endif
                         SteamAPI.RunCallbacks();
 
                         uint networkSize;
@@ -458,6 +466,7 @@ namespace ChobbyLauncher
                     else
                     {
                         IsOnline = false;
+                        authToken = null;
                         SteamOffline();
                     }
             }

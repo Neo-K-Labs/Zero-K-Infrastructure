@@ -203,7 +203,19 @@ namespace ChobbyLauncher
             Status = "Connecting to steam API";
             using (var steam = new SteamClientHelper())
             {
+#if ZK_MACOS
+                if (Environment.GetEnvironmentVariable("ZEROK_STEAM_LOGIN") != "0")
+                {
+                    steam.ConnectToSteam();
+                    if (Environment.GetEnvironmentVariable("ZEROK_WAIT_FOR_STEAM") == "1")
+                    {
+                        Status = "Waiting for Steam sign-in";
+                        System.Threading.SpinWait.SpinUntil(() => !string.IsNullOrEmpty(steam.AuthToken), TimeSpan.FromSeconds(12));
+                    }
+                }
+#else
                 steam.ConnectToSteam();
+#endif
 
                 Status = "Starting";
                 var chobyl = new ChobbylaLocalListener(this, steam, initialConnectLobbyID);
