@@ -70,6 +70,7 @@ namespace ChobbyLauncher
     {
         public string FileType { get; set; }
         public string Name { get; set; }
+        public long? BattleID { get; set; }
     }
 
     [ChobbyMessage]
@@ -103,6 +104,7 @@ namespace ChobbyLauncher
         public string FileType { get; set; }
         public bool IsSuccess { get; set; }
         public bool IsAborted { get; set; }
+        public bool FromFastCDN { get; set; }
         public string Name { get; set; }
     }
 

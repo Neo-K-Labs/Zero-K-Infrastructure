@@ -4,8 +4,10 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using MonoTorrent.Common;
+using PlasmaDownloader.Packages;
 using PlasmaShared;
 using ZkData;
 
@@ -70,7 +72,8 @@ namespace PlasmaDownloader.Torrents
                     return;
                 }
 
-                if (e == null || e.links == null || e.torrent == null || e.links.Count == 0)
+                var tryCDN = WebFileDownload.FastCDNEnabled && e?.resourceType == ResourceType.Map;
+                if (e?.torrent == null || (!tryCDN && (e.links == null || e.links.Count == 0)))
                 {
                     Trace.TraceWarning("Cannot download {0}, not registered or has no links", down.Name);
                     down.Finish(false);
@@ -108,14 +111,32 @@ namespace PlasmaDownloader.Torrents
                         }
                     }
 
-                    // uses non torrent downloader 
-                    var wd = new WebFileDownload(e.links.OrderByDescending(x => x.Contains("zero-k.info")).FirstOrDefault(),
-                        GetDestPath(down.TypeOfResource, down.FileName), incomingFolder);
-                    //var wd = new WebMultiDownload(e.links.Shuffle(), GetDestPath(down.TypeOfResource, down.FileName), incomingFolder, tor);
+                    var official = e.links?.OrderByDescending(x => x.Contains("zero-k.info")).FirstOrDefault();
+                    if (down.IsAborted)
+                    {
+                        down.Finish(false);
+                        return;
+                    }
+
+                    var wd = new WebFileDownload(official, GetDestPath(down.TypeOfResource, down.FileName), incomingFolder);
+                    if (tryCDN)
+                    {
+                        // ZkLib keeps official archive filenames and can also have the lowercase mirror filename.
+                        var names = (e.links ?? Enumerable.Empty<string>())
+                            .Select(link => Uri.TryCreate(link, UriKind.Absolute, out var uri)
+                                ? Uri.UnescapeDataString(uri.Segments.Last()) : null)
+                            .Concat(new[] { down.FileName, down.FileName.ToLowerInvariant() })
+                            .Where(file => string.Equals(Path.GetExtension(file), ".sd7", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(Path.GetExtension(file), ".sdz", StringComparison.OrdinalIgnoreCase))
+                            .Distinct(StringComparer.Ordinal);
+                        wd.PreferredSources = names.Select(file => WebFileDownload.FastCDNUrl("maps", name, file)).ToArray();
+                        wd.ValidatePreferredFile = path => MatchesTorrent(path, tor);
+                    }
                     
                     
                     down.AddNeededDownload(wd);
                     down.Finish(true); // mark current torrent dl as complete - will wait for dependency
+                    if (down.IsAborted) wd.Abort();
                     wd.Start(); // start dependent download
 
                 }
@@ -129,6 +150,23 @@ namespace PlasmaDownloader.Torrents
             
             
             return down;
+        }
+
+        private static bool MatchesTorrent(string path, Torrent torrent)
+        {
+            using (var file = File.OpenRead(path))
+            using (var sha = SHA1.Create())
+            {
+                if (file.Length != torrent.Size) return false;
+                var buffer = new byte[torrent.PieceLength];
+                for (var piece = 0; piece < torrent.Pieces.Count; piece++)
+                {
+                    int size = (int)Math.Min(buffer.Length, file.Length - file.Position);
+                    if (!StreamExtension.ReadExactly(file, buffer, 0, size) ||
+                        !torrent.Pieces.IsValid(sha.ComputeHash(buffer, 0, size), piece)) return false;
+                }
+                return file.Position == file.Length;
+            }
         }
 
         public string[] GetFileDependencies(string name)

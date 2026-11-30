@@ -342,7 +342,7 @@ namespace ChobbyLauncher
             {
                 DownloadType type;
                 if (string.IsNullOrEmpty(args.FileType) || !Enum.TryParse(args.FileType, out type)) type = DownloadType.NOTKNOWN;
-                var down = chobbyla.downloader.GetResource(type, args.Name);
+                var down = chobbyla.downloader.GetResource(type, args.Name, args.BattleID);
                 ReportDownloadResult(args, down); // executes as async
             }
             catch (Exception ex)
@@ -569,7 +569,16 @@ namespace ChobbyLauncher
                 {
                     await down.WaitHandle.AsTask(TimeSpan.FromMinutes(30));
                 }
-                await SendCommand(new DownloadFileDone() { Name = args.Name, FileType = args.FileType, IsSuccess = down?.IsComplete == true, IsAborted = down?.IsAborted == true });
+                var downloadedFromCDN = (down as WebFileDownload)?.FromFastCDN == true ||
+                    down?.NeededDownloads.OfType<WebFileDownload>().Any(file => file.FromFastCDN) == true;
+                await SendCommand(new DownloadFileDone
+                {
+                    Name = args.Name,
+                    FileType = args.FileType,
+                    IsSuccess = down?.IsComplete == true,
+                    IsAborted = down?.IsAborted == true,
+                    FromFastCDN = down?.IsComplete == true && down.IsAborted == false && downloadedFromCDN
+                });
             }
             catch (Exception ex)
             {

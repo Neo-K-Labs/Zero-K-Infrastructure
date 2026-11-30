@@ -95,7 +95,10 @@ namespace PlasmaDownloader
         private object locker = new Object();
 
         [CanBeNull]
-        public Download GetResource(DownloadType type, string name)
+        public Download GetResource(DownloadType type, string name) => GetResource(type, name, null);
+
+        [CanBeNull]
+        public Download GetResource(DownloadType type, string name, long? battleID)
         {
             if (name.StartsWith("rapid://")) // note this is not super clean as supplied name might be used for tracking.
             {
@@ -140,10 +143,19 @@ namespace PlasmaDownloader
 
                 if (type == DownloadType.DEMO)
                 {
+                    if (string.IsNullOrWhiteSpace(name) || name == "." || name == ".." ||
+                        name.IndexOfAny(new[] { '/', '\\', '\0' }) >= 0) return null;
                     var filePath = Utils.MakePath(SpringPaths.WritableDirectory, "demos", name);
                     if (File.Exists(filePath)) return null;
-                    var down = new WebFileDownload("https://zero-k.info/replays/"+ name, filePath, null, name);
+                    var down = new WebFileDownload("https://zero-k.info/replays/" + Uri.EscapeDataString(name), filePath, null, name);
                     down.DownloadType = type;
+                    down.TypeOfResource = type;
+                    if (WebFileDownload.FastCDNEnabled && battleID > 0)
+                    {
+                        down.PreferredSources = new[] { WebFileDownload.FastCDNUrl("replays",
+                            battleID.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), name) };
+                        down.ValidatePreferredFile = WebFileDownload.IsReplay;
+                    }
                     downloads[down.Name] = down;
                     DownloadAdded.RaiseAsyncEvent(this, new EventArgs<Download>(down)); //create download bar (handled by MainWindow.cs)
                     down.Start();
