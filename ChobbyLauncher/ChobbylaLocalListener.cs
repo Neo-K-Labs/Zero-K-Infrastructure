@@ -72,6 +72,7 @@ namespace ChobbyLauncher
         {
             foreach (var d in chobbyla.downloader.Downloads.Where(x => x.IsComplete == null))
             {
+                var transfer = GetWebTransfer(d) ?? d;
                 SendCommand(new DownloadFileProgress()
                 {
                     Name = d.Name,
@@ -79,7 +80,8 @@ namespace ChobbyLauncher
                     Progress = d.TotalProgress.ToString("F2", CultureInfo.InvariantCulture),
                     SecondsRemaining = d.SecondsRemaining,
                     TotalLength = d.TotalLength,
-                    CurrentSpeed = d.CurrentSpeed
+                    CurrentSpeed = transfer.CurrentSpeed,
+                    ElapsedSeconds = transfer.ElapsedSeconds
                 });
             }
 
@@ -561,6 +563,9 @@ namespace ChobbyLauncher
         }
 
 
+        private static Download GetWebTransfer(Download download) =>
+            download as WebFileDownload ?? download?.NeededDownloads.OfType<WebFileDownload>().FirstOrDefault();
+
         private async Task ReportDownloadResult(DownloadFile args, Download down)
         {
             try
@@ -569,15 +574,20 @@ namespace ChobbyLauncher
                 {
                     await down.WaitHandle.AsTask(TimeSpan.FromMinutes(30));
                 }
-                var downloadedFromCDN = (down as WebFileDownload)?.FromFastCDN == true ||
-                    down?.NeededDownloads.OfType<WebFileDownload>().Any(file => file.FromFastCDN) == true;
+                var webTransfer = GetWebTransfer(down);
+                // An already-present map completes without transferring a file.
+                var transfer = webTransfer ?? (down is PlasmaDownloader.Torrents.TorrentDownload ? null : down);
+                bool success = down?.IsComplete == true && down.IsAborted == false;
+                bool hasTransfer = success && transfer?.TransferredBytes > 0;
                 await SendCommand(new DownloadFileDone
                 {
                     Name = args.Name,
                     FileType = args.FileType,
                     IsSuccess = down?.IsComplete == true,
                     IsAborted = down?.IsAborted == true,
-                    FromFastCDN = down?.IsComplete == true && down.IsAborted == false && downloadedFromCDN
+                    FromFastCDN = success && (webTransfer as WebFileDownload)?.FromFastCDN == true,
+                    ElapsedSeconds = hasTransfer ? (double?)transfer.ElapsedSeconds : null,
+                    TransferredBytes = hasTransfer ? (long?)transfer.TransferredBytes : null
                 });
             }
             catch (Exception ex)

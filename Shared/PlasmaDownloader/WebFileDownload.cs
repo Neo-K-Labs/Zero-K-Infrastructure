@@ -28,6 +28,8 @@ namespace PlasmaDownloader
     internal Uri[] PreferredSources { get; set; } = Array.Empty<Uri>();
     internal Func<string, bool> ValidatePreferredFile { get; set; }
     public bool FromFastCDN { get; private set; }
+    private long transferredBytes;
+    public override long TransferredBytes => Interlocked.Read(ref transferredBytes);
 
     internal static Uri FastCDNUrl(string kind, string folder, string filename)
     {
@@ -112,6 +114,7 @@ namespace PlasmaDownloader
         if (IsAborted) break;
         try
         {
+          RestartWebTransfer();
           if (await TryDownloadPreferred(source).ConfigureAwait(false) && !IsAborted)
           {
             PublishFile();
@@ -129,6 +132,7 @@ namespace PlasmaDownloader
         }
         Length = 0;
         IndividualProgress = 0;
+        Interlocked.Exchange(ref transferredBytes, 0);
       }
 
       StartOfficial();
@@ -157,10 +161,12 @@ namespace PlasmaDownloader
               if (count == 0) break;
               await output.WriteAsync(buffer, 0, count, timeout.Token).ConfigureAwait(false);
               received += count;
+              Interlocked.Exchange(ref transferredBytes, received);
               if (expected > 0) IndividualProgress = 100.0 * received / expected.Value;
             }
           }
 
+          StopTransferTimer();
           return received > 0 && (!expected.HasValue || received == expected) && ValidatePreferredFile(tempFilePath);
         }
       }
@@ -174,6 +180,7 @@ namespace PlasmaDownloader
         return;
       }
 
+      RestartWebTransfer();
       var newWebClient = new WebClient { Proxy = null };
       wc = newWebClient;
       newWebClient.DownloadProgressChanged += wc_ProgressChanged;
@@ -198,6 +205,12 @@ namespace PlasmaDownloader
         wc?.CancelAsync();
     }
 
+    private void RestartWebTransfer()
+    {
+      Interlocked.Exchange(ref transferredBytes, 0);
+      RestartTransferTimer();
+    }
+
     private void PublishFile()
     {
       if (File.Exists(targetFilePath)) File.Replace(tempFilePath, targetFilePath, null);
@@ -214,6 +227,7 @@ namespace PlasmaDownloader
 
     void wc_DownloadFileCompleted(object sender, AsyncCompletedEventArgs e)
     {
+      StopTransferTimer();
       ((WebClient)sender).Dispose();
       if (e.Error != null || e.Cancelled || IsAborted)
       {
@@ -223,6 +237,7 @@ namespace PlasmaDownloader
       }
       try
       {
+        Interlocked.Exchange(ref transferredBytes, new FileInfo(tempFilePath).Length);
         PublishFile();
         Trace.TraceInformation("{0} Completed - {1}", Name, Utils.PrintByteLength(Length));
         Finish(true);
@@ -236,7 +251,8 @@ namespace PlasmaDownloader
 
     void wc_ProgressChanged(object sender, DownloadProgressChangedEventArgs e)
     {
-      Length = (int)e.TotalBytesToReceive;
+      Interlocked.Exchange(ref transferredBytes, e.BytesReceived);
+      Length = (int)Math.Max(0, Math.Min(int.MaxValue, e.TotalBytesToReceive));
       IndividualProgress = e.ProgressPercentage;
     }
   }

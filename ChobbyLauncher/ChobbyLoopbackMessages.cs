@@ -105,6 +105,8 @@ namespace ChobbyLauncher
         public bool IsSuccess { get; set; }
         public bool IsAborted { get; set; }
         public bool FromFastCDN { get; set; }
+        public double? ElapsedSeconds { get; set; }
+        public long? TransferredBytes { get; set; }
         public string Name { get; set; }
     }
 
@@ -117,6 +119,7 @@ namespace ChobbyLauncher
         public int SecondsRemaining { get; set; }
         public int TotalLength { get; set; }
         public int CurrentSpeed { get; set; }
+        public double ElapsedSeconds { get; set; }
     }
 
 

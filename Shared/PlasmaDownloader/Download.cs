@@ -15,28 +15,46 @@ namespace PlasmaDownloader
     {
         readonly object finishLock = new object();
         bool? individualComplete;
-        Double lastProgress = 0;
-        DateTime lastSpeedAsk = DateTime.Now;
+        readonly Stopwatch transferTimer = Stopwatch.StartNew();
+        double lastSpeedSample;
+        long lastSpeedBytes;
+        int lastSpeed;
         protected List<Download> neededDownloads = new List<Download>();
         readonly List<Download> parents = new List<Download>();
         public DownloadType TypeOfResource { get; internal set; }
         public DownloadType DownloadType { get; internal set; }
     
 
-        public int AverageSpeed { get { return (int)((TotalProgress/100.0*TotalLength)/DateTime.Now.Subtract(Started).TotalSeconds); } }
+        public double ElapsedSeconds => transferTimer.Elapsed.TotalSeconds;
+        public virtual long TransferredBytes => (long)(TotalProgress / 100.0 * TotalLength);
+        public int AverageSpeed => ElapsedSeconds > 0 ? BytesPerSecond(TransferredBytes / ElapsedSeconds) : 0;
         public int CurrentSpeed
         {
             get
             {
-                var ret = AverageSpeed;
-                var now = DateTime.Now;
-                var tp = TotalProgress;
-                if (lastProgress > 0 && now.Subtract(lastSpeedAsk).TotalSeconds > 1) ret = (int)((tp - lastProgress)/100.0*TotalLength/now.Subtract(lastSpeedAsk).TotalSeconds);
-                lastProgress = tp;
-                lastSpeedAsk = now;
-                return ret;
+                double elapsed = ElapsedSeconds;
+                double interval = elapsed - lastSpeedSample;
+                if (interval < 0.25) return lastSpeed;
+
+                long bytes = TransferredBytes;
+                lastSpeed = BytesPerSecond((bytes - lastSpeedBytes) / interval);
+                lastSpeedSample = elapsed;
+                lastSpeedBytes = bytes;
+                return lastSpeed;
             }
         }
+
+        private static int BytesPerSecond(double speed) => (int)Math.Max(0, Math.Min(int.MaxValue, speed));
+
+        protected void RestartTransferTimer()
+        {
+            lastSpeedSample = 0;
+            lastSpeedBytes = 0;
+            lastSpeed = 0;
+            transferTimer.Restart();
+        }
+
+        protected void StopTransferTimer() => transferTimer.Stop();
 
 
         public virtual double IndividualProgress { get; protected internal set; }
@@ -147,6 +165,7 @@ namespace PlasmaDownloader
                     // no remaining dependencies
                     if (isComplete) IsComplete = !neededDownloads.Any(x => x.IsComplete == false); // set as complete only if all dependencies are ok
                     else IsComplete = false;
+                    StopTransferTimer();
                     WaitHandle.Set();
                 }
 
