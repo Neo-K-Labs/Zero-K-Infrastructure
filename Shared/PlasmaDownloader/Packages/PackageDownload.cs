@@ -26,18 +26,32 @@ namespace PlasmaDownloader.Packages
 	{
 		long doneAll;
 		readonly WebDownload fileListWebGet = new WebDownload();
-		string tempFilelist = "";
+		string tempFilelist;
 	    private PlasmaDownloader downloader;
 	    private SpringPaths paths;
 	    private string urlRoot;
 
 	    private RapidHandling rapidHandling;
+        private readonly CancellationTokenSource cancellation = new CancellationTokenSource();
+        // A native tag and an internal name can resolve to the same hash.
+        // Serialize game publication (including Rapid fallback) across aliases.
+        private static readonly SemaphoreSlim gameInstall = new SemaphoreSlim(1, 1);
+        private volatile bool mirroring;
+        public bool FromFastCDN { get; private set; }
+        public override long TransferredBytes => mirroring ? Interlocked.Read(ref doneAll) : base.TransferredBytes;
+
+        public override void Abort()
+        {
+            base.Abort();
+            cancellation.Cancel();
+        }
 
 	    public override double IndividualProgress
 		{
 			get
 			{
 				if (IsComplete == true) return 100;
+                if (mirroring) return Length == 0 ? 0 : Math.Min(99.9, 100.0 * Interlocked.Read(ref doneAll) / Length);
 				if (Length == 0)
 				{
 					// still not getting files
@@ -57,6 +71,7 @@ namespace PlasmaDownloader.Packages
 
 	    public PackageDownload(string name, PlasmaDownloader downloader) {
 	        this.Name = name;
+            DownloadType = TypeOfResource = DownloadType.RAPID;
 	        this.downloader = downloader;
 	        this.rapidHandling = downloader.RapidHandling;
 	    }
@@ -106,6 +121,7 @@ namespace PlasmaDownloader.Packages
 					else bitArray.PushBit(false);
 				}
 
+                if (IsAborted) return false;
 				var wr = WebRequest.Create(string.Format("{0}/streamer.cgi?{1}", urlRoot, packageHash));
 				wr.Method = "POST";
 				wr.Proxy = null;
@@ -159,8 +175,9 @@ namespace PlasmaDownloader.Packages
 
 
         void MasterDownloadThread()
-		{
-			try
+        {
+            bool locked = false;
+            try
 			{
                 this.paths = downloader.SpringPaths;
 
@@ -175,47 +192,95 @@ namespace PlasmaDownloader.Packages
                 this.urlRoot = entry.Item1.BaseUrl;
                 this.packageHash = entry.Item2.Hash;
 
-			    string sdzName = string.Empty;
-			    if (rapidHandling == RapidHandling.SdzNameHash) sdzName = packageHash.ToString();
+                bool game = (rapidHandling == RapidHandling.DefaultSdp || rapidHandling == RapidHandling.SdzNameHash) &&
+                    GameMirror.IsGame(urlRoot, entry.Item2.Name, entry.Item2.InternalName, packageHash.ToString());
+                if (game)
+                {
+                    gameInstall.Wait(cancellation.Token);
+                    locked = true;
+                }
+                string sdzName = string.Empty;
+			    if (game || rapidHandling == RapidHandling.SdzNameHash) sdzName = packageHash.ToString();
                 else if (rapidHandling == RapidHandling.SdzNameTagForceDownload) sdzName = entry.Item2.Name.Replace(":", "-");
 
                 var targetSdz = Path.Combine(paths.WritableDirectory, "games", sdzName + ".sdz");
                 var targetSdp = Path.Combine(paths.WritableDirectory, "packages", packageHash + ".sdp");
                 
-                if (rapidHandling == RapidHandling.SdzNameHash && File.Exists(targetSdz)) // SDZ exists, abort
+                if (!game && rapidHandling == RapidHandling.SdzNameHash && File.Exists(targetSdz)) // SDZ exists, abort
 			    {
 			        Finish(true);
 			        return;
 			    }
 
-			    if (rapidHandling == RapidHandling.DefaultSdp && File.Exists(targetSdp)) // SDP exists, abort
+			    if ((game || rapidHandling == RapidHandling.DefaultSdp) && File.Exists(targetSdp)) // SDP exists, abort
 			    {
 			        Finish(true);
 			        return;
                 }
 
+                cancellation.Token.ThrowIfCancellationRequested();
                 AddDependencies(entry);
 
                 this.pool = new Pool(paths);
                 
                 var fileList = GetFileList();
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (game)
+                {
+                    // Both modes are scanned by Recoil by internal name. On a hit
+                    // publish only the hash-named SDZ, never a duplicate SDP.
+                    var result = GameMirror.TryInstall(Path.GetDirectoryName(targetSdz), entry.Item2.InternalName,
+                        packageHash.ToString(), fileList, WebFileDownload.FastCDNEnabled, pool.Exists,
+                        (bytes, size) =>
+                        {
+                            if (!mirroring)
+                            {
+                                RestartTransferTimer();
+                                Length = size;
+                                mirroring = true;
+                            }
+                            Interlocked.Exchange(ref doneAll, bytes);
+                        }, cancellation.Token).GetAwaiter().GetResult();
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    if (result != GameMirror.Result.Miss)
+                    {
+                        FromFastCDN = result == GameMirror.Result.Downloaded;
+                        Finish(true);
+                        return;
+                    }
+                    // A pre-existing, unrelated file at the expected game path
+                    // must never be replaced by the legacy SDZ converter.
+                    if (File.Exists(targetSdz)) rapidHandling = RapidHandling.DefaultSdp;
+                    if (mirroring)
+                    {
+                        mirroring = false;
+                        Length = 0;
+                        doneAll = 0;
+                        RestartTransferTimer();
+                    }
+                }
+                cancellation.Token.ThrowIfCancellationRequested();
 				var ok = LoadFiles(fileList);
 
 				var i = 0;
 				while (!IsAborted && !ok && i++ < 3) ok = LoadFiles(fileList);
-				if (ok)
+				if (ok && !IsAborted)
 				{
-					if (File.Exists(targetSdp)) File.Delete(targetSdp);
-					File.Move(tempFilelist, targetSdp);
+					if (!game && File.Exists(targetSdp)) File.Delete(targetSdp);
+                    if (!game || !File.Exists(targetSdp))
+                    {
+                        File.Move(tempFilelist, targetSdp);
+                        tempFilelist = null;
+                    }
 
-				    if (rapidHandling != RapidHandling.DefaultSdp)
+				    if (rapidHandling != RapidHandling.DefaultSdp && (!game || !File.Exists(targetSdz)))
 				    {
                         try
                         {
                             var convertor = new Sdp2Sdz();
                             convertor.ConvertSdp2Sdz(paths, packageHash, targetSdz, (p) => { zipProgress = p; });
 
-                            if (rapidHandling == RapidHandling.SdzNameHash) RemoveOtherSdzVersions(entry);
+                            if (!game && rapidHandling == RapidHandling.SdzNameHash) RemoveOtherSdzVersions(entry);
                         }catch(Exception ex)
                         {
                             Trace.TraceError("Error converting {0} to sdz {1}", Name, ex);
@@ -227,13 +292,29 @@ namespace PlasmaDownloader.Packages
 				}
 				else Finish(false);
 			}
+            catch (OperationCanceledException) when (IsAborted)
+            {
+                Finish(false);
+            }
 			catch (Exception ex)
 			{
 				Abort();
 				Trace.TraceError("Error downloading {0} {1}", Name, ex);
 				Finish(false);
 			}
-		}
+            finally
+            {
+                if (locked) gameInstall.Release();
+                if (tempFilelist != null)
+                {
+                    try { File.Delete(tempFilelist); }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        Trace.TraceWarning("Could not clean up Rapid file list: {0}", ex.Message);
+                    }
+                }
+            }
+        }
 
 	    private void RemoveOtherSdzVersions(Tuple<PackageDownloader.Repository, PackageDownloader.Version> entry)
 	    {

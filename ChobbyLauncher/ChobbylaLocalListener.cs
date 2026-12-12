@@ -328,8 +328,14 @@ namespace ChobbyLauncher
             {
                 DownloadType type;
                 if (string.IsNullOrEmpty(args.FileType) || !Enum.TryParse(args.FileType, out type)) type = DownloadType.NOTKNOWN;
+                var name = args.Name;
+                if (name?.StartsWith("rapid://", StringComparison.Ordinal) == true)
+                {
+                    type = DownloadType.RAPID;
+                    name = name.Substring(8);
+                }
                 chobbyla.downloader.Downloads
-                    .Where(x => (x.TypeOfResource == type && (x.Alias == args.Name || x.Name == args.Name)))
+                    .Where(x => (x.TypeOfResource == type && (x.Alias == name || x.Name == name)))
                     .ForEach(x => x.Abort());
             }
             catch (Exception ex)
@@ -574,7 +580,8 @@ namespace ChobbyLauncher
                 {
                     await down.WaitHandle.AsTask(TimeSpan.FromMinutes(30));
                 }
-                var webTransfer = GetWebTransfer(down);
+                var game = down as PlasmaDownloader.Packages.PackageDownload;
+                var webTransfer = game == null ? GetWebTransfer(down) : null;
                 // An already-present map completes without transferring a file.
                 var transfer = webTransfer ?? (down is PlasmaDownloader.Torrents.TorrentDownload ? null : down);
                 bool success = down?.IsComplete == true && down.IsAborted == false;
@@ -585,7 +592,7 @@ namespace ChobbyLauncher
                     FileType = args.FileType,
                     IsSuccess = down?.IsComplete == true,
                     IsAborted = down?.IsAborted == true,
-                    FromFastCDN = success && (webTransfer as WebFileDownload)?.FromFastCDN == true,
+                    FromFastCDN = success && (game?.FromFastCDN == true || (webTransfer as WebFileDownload)?.FromFastCDN == true),
                     ElapsedSeconds = hasTransfer ? (double?)transfer.ElapsedSeconds : null,
                     TransferredBytes = hasTransfer ? (long?)transfer.TransferredBytes : null
                 });

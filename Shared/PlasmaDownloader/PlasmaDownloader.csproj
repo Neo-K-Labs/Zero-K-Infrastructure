@@ -64,6 +64,7 @@
     <Compile Include="Download.cs" />
     <Compile Include="EngineDownload.cs" />
     <Compile Include="Packages\BitArray.cs" />
+    <Compile Include="Packages\GameMirror.cs" />
     <Compile Include="Packages\Sdp2Sdz.cs" />
     <Compile Include="Packages\StreamExtension.cs" />
     <Compile Include="PlasmaDownloader.cs" />
@@ -83,6 +84,7 @@
     <Reference Include="System.Core" />
     <Reference Include="System.Diagnostics.Debug" />
     <Reference Include="System.IO" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Linq" />
     <Reference Include="System.Linq.Expressions" />
     <Reference Include="System.Net" />
