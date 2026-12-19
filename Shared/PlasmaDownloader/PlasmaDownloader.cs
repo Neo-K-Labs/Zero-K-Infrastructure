@@ -152,8 +152,7 @@ namespace PlasmaDownloader
                     down.TypeOfResource = type;
                     if (WebFileDownload.FastCDNEnabled && battleID > 0)
                     {
-                        down.PreferredSources = new[] { WebFileDownload.FastCDNUrl("replays",
-                            battleID.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), name) };
+                        down.ZkLibLookup = "replays/" + battleID.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
                         down.ValidatePreferredFile = WebFileDownload.IsReplay;
                     }
                     downloads[down.Name] = down;

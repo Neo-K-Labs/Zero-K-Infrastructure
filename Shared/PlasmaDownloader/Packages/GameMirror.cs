@@ -20,7 +20,7 @@ namespace PlasmaDownloader.Packages
     // supplies a different encoding of those same files.
     internal static class GameMirror
     {
-        const string Root = "https://cdn.zk.smkt.ca/game/";
+        const string Root = "https://cdn.zklib.nk0.dev/game/";
         const int MaxIndex = 1024 * 1024;
         static readonly HttpClient Client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
 
@@ -48,7 +48,11 @@ namespace PlasmaDownloader.Packages
                 if (reader.Read()) throw new InvalidDataException("Trailing catalog content");
                 var item = entries.Cast<JObject>().SingleOrDefault(row =>
                     (string)row["version"] == version && (string)row["packageHash"] == hash);
-                if (item == null || (string)item["url"] != url || item["size"]?.Type != JTokenType.Integer ||
+                // Older indexes still advertise the original host. Fetch only from Root.
+                if (item == null) return null;
+                var listed = (string)item["url"];
+                if (listed != url && listed != "https://cdn.zk.smkt.ca/game/" + hash + ".sdz") return null;
+                if (item["size"]?.Type != JTokenType.Integer ||
                     (long)item["size"] <= 0 || (long)item["size"] > int.MaxValue ||
                     item["sha256"]?.Type != JTokenType.String || !Regex.IsMatch((string)item["sha256"], @"\A[0-9a-f]{64}\z")) return null;
                 return item;

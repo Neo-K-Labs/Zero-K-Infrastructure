@@ -1,13 +1,12 @@
 ﻿using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
+using System.Linq;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
-using System.Security.Cryptography;
-using System.Text;
+using Newtonsoft.Json.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using PlasmaShared;
@@ -21,59 +20,37 @@ namespace PlasmaDownloader
     readonly string tempFilePath;
     readonly string url;
     WebClient wc;
-    static readonly HttpClient cdnClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+    static readonly HttpClient cdnClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+    { MaxResponseContentBufferSize = 1024 * 1024 };
     readonly CancellationTokenSource cdnCancellation = new CancellationTokenSource();
 
     internal static bool FastCDNEnabled => Environment.GetEnvironmentVariable("ZEROK_FAST_CDN") == "1";
-    internal Uri[] PreferredSources { get; set; } = Array.Empty<Uri>();
+    internal string ZkLibLookup { get; set; }
     internal Func<string, bool> ValidatePreferredFile { get; set; }
     public bool FromFastCDN { get; private set; }
     private long transferredBytes;
     public override long TransferredBytes => Interlocked.Read(ref transferredBytes);
 
-    internal static Uri FastCDNUrl(string kind, string folder, string filename)
+    private async Task<Uri[]> GetPreferredSources()
     {
-      return new Uri("https://cdn.zk.smkt.ca/" + kind + "/" +
-        Uri.EscapeDataString(ArchiveSegment(folder)) + "/" + Uri.EscapeDataString(ArchiveSegment(filename)));
-    }
-
-    // ZkLib stores portable object names, then URL-encodes those names when serving them.
-    private static string ArchiveSegment(string name)
-    {
-      var result = new StringBuilder();
-      int trailing = name.TrimEnd(' ', '.').Length;
-      for (int i = 0; i < name.Length; i++)
+      using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cdnCancellation.Token))
       {
-        char c = name[i];
-        if (c < 32 || c == 127 || i >= trailing || "%<>:\"/\\|?*".IndexOf(c) >= 0)
-          result.Append('%').Append(((int)c).ToString("X2", CultureInfo.InvariantCulture));
-        else
-          result.Append(c);
-      }
-
-      var segment = result.Length == 0 ? "_" : result.ToString();
-      var stem = segment.Split('.')[0].TrimEnd().ToUpperInvariant();
-      if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CONIN$" || stem == "CONOUT$" ||
-          (stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) &&
-            "123456789¹²³".IndexOf(stem[3]) >= 0))
-        segment = "%" + ((int)segment[0]).ToString("X2", CultureInfo.InvariantCulture) + segment.Substring(1);
-
-      if (Encoding.UTF8.GetByteCount(segment) <= 180) return segment;
-
-      using (var sha = SHA256.Create())
-      {
-        var hash = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(name)), 0, 8).Replace("-", "").ToLowerInvariant();
-        int length = 0;
-        int bytes = 0;
-        while (length < segment.Length)
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        using (var response = await cdnClient.GetAsync("https://api.zklib.nk0.dev/v1/" + ZkLibLookup, timeout.Token).ConfigureAwait(false))
         {
-          int chars = char.IsSurrogatePair(segment, length) ? 2 : 1;
-          bytes += Encoding.UTF8.GetByteCount(segment.Substring(length, chars));
-          if (bytes > 140) break;
-          length += chars;
+          if (response.StatusCode != HttpStatusCode.OK) return Array.Empty<Uri>();
+
+          var data = JObject.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+          bool replay = ZkLibLookup.StartsWith("replays/", StringComparison.Ordinal);
+          var prefix = replay ? "/" + ZkLibLookup + "/" : "/maps/";
+          return data.SelectTokens(replay ? "mirrorFile.url" : "maps[*].files[*].zklibUrl")
+            .Where(token => token.Type == JTokenType.String)
+            .Select(token => Uri.TryCreate((string)token, UriKind.Absolute, out var uri) ? uri : null)
+            .Where(uri => uri != null && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
+              uri.Host == "cdn.zklib.nk0.dev" && uri.UserInfo.Length == 0 &&
+              uri.AbsolutePath.StartsWith(prefix, StringComparison.Ordinal))
+            .Distinct().ToArray();
         }
-        var extension = Path.GetExtension(segment);
-        return segment.Substring(0, length) + "~" + hash + (extension.Length <= 10 ? extension : "");
       }
     }
 
@@ -103,13 +80,25 @@ namespace PlasmaDownloader
 
     public void Start()
     {
-      if (PreferredSources.Length == 0) StartOfficial();
+      if (ZkLibLookup == null) StartOfficial();
       else _ = DownloadPreferredThenOfficial();
     }
 
     private async Task DownloadPreferredThenOfficial()
     {
-      foreach (var source in PreferredSources)
+      Uri[] sources;
+      try
+      {
+        sources = await GetPreferredSources().ConfigureAwait(false);
+      }
+      catch (Exception error)
+      {
+        if (!IsAborted) Trace.TraceWarning("ZkLib lookup for {0} failed: {1}", Name, error.Message);
+        StartOfficial();
+        return;
+      }
+
+      foreach (var source in sources)
       {
         if (IsAborted) break;
         try

@@ -15,7 +15,7 @@ using ZkData;
 class GameMirrorTests : HttpMessageHandler
 {
     const string Repo = "https://repos.springrts.com/zk";
-    const string Root = "https://cdn.zk.smkt.ca/game/";
+    const string Root = "https://cdn.zklib.nk0.dev/game/";
     const string Version = "Zero-K v1.14.12.4";
     const string Package = "bf209d4df106e97376c8fc6d04c90697";
     const string Name = Package + ".sdz";
@@ -142,7 +142,9 @@ class GameMirrorTests : HttpMessageHandler
             var other = fixture.Entry();
             other["version"] = "Zero-K v1.14.12.5";
             other["packageHash"] = new string('0', 32);
-            fixture.Index = new JArray(other, fixture.Entry()).ToString();
+            var legacy = fixture.Entry();
+            legacy["url"] = "https://cdn.zk.smkt.ca/game/" + Name;
+            fixture.Index = new JArray(other, legacy).ToString();
             Check(fixture.Install() == GameMirror.Result.Downloaded && fixture.Requests == 2, "exact historical selection");
             Check(File.ReadAllBytes(Target).SequenceEqual(fixture.Body), "game SDZ bytes and name");
             var reuse = new GameMirrorTests();

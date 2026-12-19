@@ -121,15 +121,7 @@ namespace PlasmaDownloader.Torrents
                     var wd = new WebFileDownload(official, GetDestPath(down.TypeOfResource, down.FileName), incomingFolder);
                     if (tryCDN)
                     {
-                        // ZkLib keeps official archive filenames and can also have the lowercase mirror filename.
-                        var names = (e.links ?? Enumerable.Empty<string>())
-                            .Select(link => Uri.TryCreate(link, UriKind.Absolute, out var uri)
-                                ? Uri.UnescapeDataString(uri.Segments.Last()) : null)
-                            .Concat(new[] { down.FileName, down.FileName.ToLowerInvariant() })
-                            .Where(file => string.Equals(Path.GetExtension(file), ".sd7", StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(Path.GetExtension(file), ".sdz", StringComparison.OrdinalIgnoreCase))
-                            .Distinct(StringComparer.Ordinal);
-                        wd.PreferredSources = names.Select(file => WebFileDownload.FastCDNUrl("maps", name, file)).ToArray();
+                        wd.ZkLibLookup = "maps/downloads?name=" + Uri.EscapeDataString(name);
                         wd.ValidatePreferredFile = path => MatchesTorrent(path, tor);
                     }
                     
